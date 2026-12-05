@@ -1,7 +1,7 @@
 // Contentmeldingen (zoals Pingcord): nieuwe YouTube- en TikTok-video's en livestreams op YouTube, Twitch, Kick en TikTok.
 // /content opent een formulier (link; de rol 📡 Content wordt altijd getagd)  •  /content-lijst: overzicht en verwijderen
-// Werkt zonder API-sleutels:
-//  - YouTube: openbare RSS-feed van het kanaal
+// Werkt zonder API-sleutels (YouTube-live is betrouwbaarder met YOUTUBE_API_KEY):
+//  - YouTube: openbare RSS-feed van het kanaal; live via de YouTube Data API als er een sleutel is
 //  - Twitch: decapi.me (uptime / titel / game)
 //  - Kick:   openbare kanaal-API van kick.com (kan soms geblokkeerd worden)
 //  - TikTok: openbare live-API en profiel-/embedpagina van tiktok.com (kan soms geblokkeerd worden)
@@ -132,10 +132,45 @@ const videoIdOf = (html) => html.match(/<link rel="canonical" href="https:\/\/ww
 const titleOf = (html) => decode(html.match(/<meta name="title" content="([^"]*)"/)?.[1]
   ?? html.match(/<title>([^<]*)<\/title>/)?.[1]?.replace(/ - YouTube$/, ''));
 
-// Is het kanaal nu live op YouTube?
-// 1) De /live-pagina van het kanaal (verwijst naar de lopende stream als die er is)
-// 2) Anders: de nieuwste video's uit de feed één voor één bekijken (een stream staat daar ook in)
-async function youtubeLive(channelId, debug = []) {
+// ---------- YouTube Data API (officieel, betrouwbaar) ----------
+// Alleen als YOUTUBE_API_KEY is ingesteld. Kost per kanaal per controle 2 "units"
+// (playlistItems 1 + videos 1). Gratis limiet: 10.000 units per dag.
+const ytKey = () => process.env.YOUTUBE_API_KEY?.trim() || null;
+async function ytApi(path, params) {
+  const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
+  for (const [k, v] of Object.entries({ ...params, key: ytKey() })) url.searchParams.set(k, v);
+  let res;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+  } catch (e) {
+    fail(e.name === 'TimeoutError' ? 'De YouTube-API reageert niet (na 20 seconden).' : `De YouTube-API is niet bereikbaar (${e.cause?.code ?? e.name}).`);
+  }
+  const body = await res.json().catch(() => ({}));
+  if (res.ok) return body;
+  const reason = body.error?.errors?.[0]?.reason ?? body.error?.details?.[0]?.reason ?? '';
+  if (/quota/i.test(reason)) fail('De YouTube-API-limiet voor vandaag is op (reset om 09:00 Nederlandse tijd).');
+  if (/keyInvalid|API_KEY_INVALID/i.test(reason) || /API key not valid/i.test(body.error?.message ?? '')) fail('YOUTUBE_API_KEY klopt niet. Controleer de sleutel bij Bot-Hosting.');
+  if (/accessNotConfigured|SERVICE_DISABLED/i.test(reason)) fail('De "YouTube Data API v3" staat nog niet aan in Google Cloud voor deze sleutel.');
+  if (/playlistNotFound/i.test(reason)) return { items: [] }; // kanaal zonder video's
+  fail(`De YouTube-API gaf een fout (HTTP ${res.status}${reason ? `, ${reason}` : ''}).`);
+}
+
+// Live-status via de API. ids = video's uit de feed (gratis), aangevuld met de uploads-lijst.
+async function youtubeApiStatus(channelId, feedIds, debug) {
+  const uploads = await ytApi('playlistItems', { part: 'contentDetails', playlistId: `UU${channelId.slice(2)}`, maxResults: 5 });
+  const ids = [...new Set([...uploads.items.map((i) => i.contentDetails?.videoId), ...feedIds])].filter(Boolean).slice(0, 50);
+  if (!ids.length) { debug.push('API: geen video\'s'); return { live: null, streams: new Set() }; }
+  const { items } = await ytApi('videos', { part: 'snippet,liveStreamingDetails', id: ids.join(',') });
+  // Een stream (bezig, gepland of afgelopen) heeft altijd liveStreamingDetails
+  const streams = new Set(items.filter((v) => v.liveStreamingDetails || v.snippet?.liveBroadcastContent !== 'none').map((v) => v.id));
+  const now = items.find((v) => v.snippet?.liveBroadcastContent === 'live'
+    || (v.liveStreamingDetails?.actualStartTime && !v.liveStreamingDetails.actualEndTime));
+  debug.push(`API: ${ids.length} video's bekeken, ${now ? `LIVE ${now.id}` : 'geen live'}`);
+  return { live: now ? { id: now.id, title: decode(now.snippet?.title) } : null, streams };
+}
+
+// Oude manier (zonder sleutel): pagina's van YouTube lezen. Werkt, maar breekt als YouTube iets verandert.
+async function youtubeScrapeLive(channelId, feed, debug) {
   const html = await get(`https://www.youtube.com/channel/${channelId}/live`);
   if (/consent\.youtube\.com|confirm you.re not a bot|bevestig dat je geen bot bent/i.test(html)) {
     throw new Error('YouTube blokkeert de live-check (toestemmings- of botcontrolepagina)');
@@ -144,8 +179,7 @@ async function youtubeLive(channelId, debug = []) {
   debug.push(liveId ? `/live → video ${liveId}` : '/live → kanaalpagina (geen stream)');
   if (liveId && pageIsLive(html)) return { id: liveId, title: titleOf(html) };
 
-  const feed = await youtubeFeed(channelId).catch(() => ({ entries: [] }));
-  const recent = feed.entries.filter((e) => Date.now() - e.published < 2 * 86400e3).slice(0, 3);
+  const recent = (feed?.entries ?? []).filter((e) => Date.now() - e.published < 2 * 86400e3).slice(0, 3);
   for (const e of recent) {
     const page = await get(`https://www.youtube.com/watch?v=${e.id}`).catch(() => '');
     const live = pageIsLive(page);
@@ -155,6 +189,25 @@ async function youtubeLive(channelId, debug = []) {
   if (!recent.length) debug.push('feed: geen video\'s van de laatste 2 dagen');
   return null;
 }
+
+// Is het kanaal nu live op YouTube? Met sleutel via de officiële API, anders de oude manier.
+// Geeft { live, streams }: streams = ids die een livestream zijn (alleen met API, anders null).
+async function youtubeStatus(channelId, debug = [], feed) {
+  feed ??= await youtubeFeed(channelId).catch(() => ({ entries: [] }));
+  if (ytKey()) {
+    try {
+      return await youtubeApiStatus(channelId, feed.entries.slice(0, 10).map((e) => e.id), debug);
+    } catch (e) {
+      // API kapot of limiet op: niet stilvallen, dan maar de oude manier
+      debug.push(`⚠️ API: ${explain(e, 'youtube')} → oude check gebruikt`);
+      console.warn(`[content] YouTube-API: ${explain(e, 'youtube')}`);
+    }
+  } else {
+    debug.push('geen YOUTUBE_API_KEY, oude check');
+  }
+  return { live: await youtubeScrapeLive(channelId, feed, debug), streams: null };
+}
+const youtubeLive = async (channelId, debug = []) => (await youtubeStatus(channelId, debug)).live;
 
 async function resolveYoutube(link) {
   let channelId = link.url.match(/\/channel\/(UC[\w-]{22})/)?.[1];
@@ -382,22 +435,28 @@ async function announce(client, s, data) {
 // ---------- Controleren ----------
 async function checkOne(client, s) {
   if (s.platform === 'youtube') {
+    const feed = await youtubeFeed(s.channelId).catch((e) => e);
     // Eerst: is er nu een livestream? (één melding per stream)
-    const live = await youtubeLive(s.channelId).catch((e) => { console.warn(`[content] ${s.name} live-check: ${e.message}`); return null; });
+    const st = await youtubeStatus(s.channelId, [], feed instanceof Error ? undefined : feed)
+      .catch((e) => { console.warn(`[content] ${s.name} live-check: ${e.message}`); return { live: null, streams: null }; });
+    const { live } = st;
     if (!checkedOnce.has(s.id)) { console.log(`[content] ${s.name} (YouTube): ${live ? `LIVE (${live.id})` : 'niet live'}`); checkedOnce.add(s.id); }
     if (live && s.liveId !== live.id) {
       await announce(client, s, { ...live, live: true });
       s.liveId = live.id;
       s.seen = [live.id, ...(s.seen ?? [])]; // niet nog eens als "nieuwe video" melden
     }
-    const feed = await youtubeFeed(s.channelId);
+    if (feed instanceof Error) throw feed;
     if (feed.name) s.name = feed.name;
     // Nieuwe video's: nog niet gezien en niet ouder dan 2 dagen (oudste eerst)
     const fresh = feed.entries.filter((e) => !s.seen.includes(e.id) && Date.now() - e.published < 2 * 86400e3).reverse();
     for (const e of fresh) {
       // Livestreams (ook geplande) staan ook in de feed; die meldt de live-check hierboven al
-      const page = await get(`https://www.youtube.com/watch?v=${e.id}`).catch(() => '');
-      if (/"isLiveContent":\s*true|"isUpcoming":\s*true/.test(page)) continue;
+      if (st.streams?.has(e.id)) continue;
+      if (!st.streams) {
+        const page = await get(`https://www.youtube.com/watch?v=${e.id}`).catch(() => '');
+        if (/"isLiveContent":\s*true|"isUpcoming":\s*true/.test(page)) continue;
+      }
       await announce(client, s, e);
     }
     s.seen = [...new Set([...feed.entries.map((e) => e.id), ...s.seen])].slice(0, 50);
@@ -631,4 +690,4 @@ module.exports = (client) => {
 module.exports.command = command;
 module.exports.listCommand = listCommand;
 module.exports.checkCommand = checkCommand;
-module.exports._test = { parseLink, youtubeFeed, youtubeLive, checkOne, pageIsLive, tiktokTime, videoIdsFromHtml, explain };
+module.exports._test = { parseLink, youtubeFeed, youtubeLive, checkOne, pageIsLive, youtubeStatus, tiktokTime, videoIdsFromHtml, explain };

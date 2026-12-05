@@ -42,8 +42,17 @@ Het gratis plan van Bot-Hosting moet elke 4 dagen verlengd worden. De bot stuurt
 | `DISCORD_TOKEN` | ja | Token uit de Discord Developer Portal |
 | `BOTHOSTING_API_KEY` | voor /restart | Key van https://bot-hosting.net/dash/developer met scope `deployments:power` (en `deployments:read` als je geen deployment-id invult) |
 | `BOTHOSTING_DEPLOYMENT_ID` | nee | Id van de deployment (`dep_...`), nodig als je meerdere deployments hebt |
+| `YOUTUBE_API_KEY` | nee (aangeraden) | Sleutel voor de officiële YouTube Data API v3: veel betrouwbaarder zien of een YouTuber live is. Zonder sleutel gebruikt de bot de oude manier (pagina's lezen). |
 
 Zet deze **nooit** in de code of op GitHub.
+
+### YouTube-sleutel maken (gratis)
+1. Ga naar https://console.cloud.google.com en maak een project.
+2. Zoek **YouTube Data API v3** en klik op **Inschakelen**.
+3. Ga naar **Inloggegevens** → **Inloggegevens maken** → **API-sleutel**. Beperk de sleutel tot alleen de YouTube Data API v3.
+4. Zet hem bij Bot-Hosting als `YOUTUBE_API_KEY` en herstart de bot.
+
+De gratis limiet is 10.000 punten per dag. Elke controle (elke 3 minuten) kost 2 punten per YouTube-kanaal, dus ongeveer 10 YouTube-kanalen past erin. Is de limiet op, dan valt de bot vanzelf terug op de oude manier tot 09:00 de volgende ochtend.
 
 ## Starten
 ```

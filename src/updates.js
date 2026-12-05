@@ -66,6 +66,7 @@ const items = [
   { id: 'verjaardag-rol', section: '🎂 Verjaardagen', text: 'Ben je jarig? Dan krijg je die dag de rol **🎂 Jarig**' },
   { id: 'staff-overzicht', section: '🛡️ Staff', text: 'Nieuw **staff-overzicht** met alle commands en wie ze kan gebruiken, wordt automatisch bijgewerkt' },
   { id: 'staffrol-auto', section: '🛡️ Staff', text: 'Je krijgt nu **automatisch de staffrol** bij een staff-functie, en verliest hem als je geen functie meer hebt' },
+  { id: 'content-yt-api', section: '📡 Content', text: 'YouTube-livemeldingen zijn **betrouwbaarder**: de bot gebruikt nu de officiële YouTube-API' },
 ];
 
 const DEFAULT_TITLE = '🚀 Update';
